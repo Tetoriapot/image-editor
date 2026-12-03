@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="画像を外部へ送信せず、ブラウザだけで結合・分割・切り抜き・リサイズ・自由配置・フィルターによる画像加工ができるツールです。">
   <title>画像かんたん加工</title>
-  <link rel="stylesheet" href="style.css?v=20261123-3">
-  <script src="app.js?v=20261123-3" defer></script>
+  <link rel="stylesheet" href="style.css?v=20261203-1">
+  <script src="app.js?v=20261203-1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#mainContent">メインコンテンツへ移動</a>
@@ -212,6 +212,16 @@
         <div id="editPreviewControls" class="edit-preview-controls is-hidden" role="group" aria-label="画像編集プレビューの表示" hidden>
           <button id="editPreviewResultBtn" class="chip-button is-active" type="button" aria-pressed="true" disabled>仕上がり</button>
           <button id="editPreviewCropBtn" class="chip-button" type="button" aria-pressed="false" disabled>切り抜き範囲</button>
+        </div>
+        <div id="cropViewControls" class="edit-preview-controls crop-view-controls" role="group" aria-label="切り抜き範囲の表示と操作" hidden>
+          <div class="crop-zoom-buttons">
+            <button id="cropZoomOutBtn" class="chip-button" type="button" aria-label="表示を縮小">−</button>
+            <output id="cropZoomValue" aria-label="全体表示を基準とした倍率" aria-live="off">100%</output>
+            <button id="cropZoomInBtn" class="chip-button" type="button" aria-label="表示を拡大">＋</button>
+          </div>
+          <button id="cropZoomFitBtn" class="chip-button" type="button">全体表示</button>
+          <button id="cropPanBtn" class="chip-button" type="button" aria-pressed="false">表示を移動</button>
+          <button id="cropVisibleBtn" class="chip-button" type="button">表示範囲で切り抜く</button>
         </div>
         <div class="preview-stage">
           <div id="previewPlaceholder" class="preview-placeholder">
@@ -1183,7 +1193,12 @@
 
       <div class="app-dialog__body update-card-list">
         <article class="update-card">
-          <div class="update-card__meta"><time datetime="2026-11-23">2026.11.23</time><span>最新</span></div>
+          <div class="update-card__meta"><time datetime="2026-12-03">2026.12.03</time><span>最新</span></div>
+          <h3>画像を拡大して切り抜き</h3>
+          <p>「切り抜き範囲」でホイールや＋／−ボタンを使って拡大・縮小できます。「表示を移動」を選んで画像をドラッグし、「表示範囲で切り抜く」を押すと、見えている部分に枠を合わせられます。</p>
+        </article>
+        <article class="update-card">
+          <div class="update-card__meta"><time datetime="2026-11-23">2026.11.23</time></div>
           <h3>拡大・縮小後の仕上がりをプレビューに表示</h3>
           <ul>
             <li>「仕上がり」に出力サイズと拡大・縮小方法を反映し、最近傍法の結果も保存前に確認できます。</li>

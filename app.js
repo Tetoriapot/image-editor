@@ -10,6 +10,8 @@
   const MAX_EXPORT_DIMENSION = 32767;
   const MAX_EXPORT_PIXELS = 120_000_000;
   const MIN_CROP_SIZE = 2;
+  const MIN_CROP_ZOOM = 0.25;
+  const MAX_CROP_ZOOM = 8;
   const GRID_COLUMNS_MIN = 1;
   const GRID_COLUMNS_MAX = 20;
   const DEFAULT_GRID_COLUMNS = 2;
@@ -161,6 +163,8 @@
     "editPreviewControls",
     "editPreviewResultBtn",
     "editPreviewCropBtn",
+    "cropViewControls", "cropZoomOutBtn", "cropZoomInBtn", "cropZoomValue",
+    "cropZoomFitBtn", "cropPanBtn", "cropVisibleBtn",
     "editPreviewError",
     "previewHint",
     "cropOverlay",
@@ -681,6 +685,25 @@
     el.resizeMethod?.addEventListener("change", updateResizeMethod);
     el.editPreviewResultBtn?.addEventListener("click", () => setEditPreviewMode("result"));
     el.editPreviewCropBtn?.addEventListener("click", () => setEditPreviewMode("crop"));
+    el.cropZoomOutBtn.addEventListener("click", () => zoomCropView(cropView.zoom / 1.25));
+    el.cropZoomInBtn.addEventListener("click", () => zoomCropView(cropView.zoom * 1.25));
+    el.cropZoomFitBtn.addEventListener("click", () => zoomCropView(1));
+    el.cropPanBtn.addEventListener("click", () => {
+      cropView.panEnabled = !cropView.panEnabled;
+      state.transparencyPickingId = null;
+      syncTransparencyControls();
+      syncEditPreviewControls();
+    });
+    el.cropPanBtn.addEventListener("keydown", (event) => {
+      if (cropView.panEnabled) moveCropWithKeyboard(event);
+    });
+    el.cropVisibleBtn.addEventListener("click", cropToVisibleRegion);
+    el.editViewport.addEventListener("wheel", zoomCropWithWheel, { passive: false });
+    el.editViewport.addEventListener("pointerdown", beginCropPan, true);
+    el.editViewport.addEventListener("pointermove", moveCropPan);
+    el.editViewport.addEventListener("pointerup", endCropPan);
+    el.editViewport.addEventListener("pointercancel", endCropPan);
+    el.editViewport.addEventListener("lostpointercapture", endCropPan);
     el.keepAspect?.addEventListener("change", () => {
       const record = getSelected();
       if (!record) return;
@@ -707,7 +730,9 @@
       const record = getSelected();
       if (!record || state.exporting) return;
       state.transparencyPickingId = state.transparencyPickingId ? null : record.id;
+      cropView.panEnabled = false;
       syncTransparencyControls();
+      syncEditPreviewControls();
     });
     el.editViewport?.addEventListener("pointerdown", pickTransparencyColor, true);
     el.editResultCanvas?.addEventListener("pointerdown", pickTransparencyColor);
@@ -3783,7 +3808,7 @@
     const rect = (isMobilePreview ? el.mobilePreviewCanvas : isResult ? el.editResultCanvas : el.editCanvas).getBoundingClientRect();
     if (event.clientX < rect.left || event.clientY < rect.top || event.clientX >= rect.left + rect.width || event.clientY >= rect.top + rect.height) return;
     const oriented = getOrientedDimensions(record);
-    const region = isResult ? normalizedCrop(record) : { x: 0, y: 0, ...oriented };
+    const region = isResult ? normalizedCrop(record) : getCropViewLayout(record).region;
     const point = transparencySamplePoint(record,
       (region.x + (event.clientX - rect.left) / rect.width * region.width) / oriented.width,
       (region.y + (event.clientY - rect.top) / rect.height * region.height) / oriented.height);
@@ -3867,6 +3892,7 @@
   }
 
   let editResultCache = null;
+  let cropView = { zoom: 1, centerX: 0, centerY: 0 };
 
   function releaseEditResultPreview() {
     if (!editResultCache) return;
@@ -3900,9 +3926,20 @@
 
   function syncEditPreviewControls() {
     const active = state.mode === "edit";
-    const hasImage = Boolean(getSelected());
+    const record = getSelected();
+    const hasImage = Boolean(record);
     const result = state.editPreviewMode !== "crop";
+    const showCrop = active && hasImage && !result;
+    if (cropView.id !== record?.id || cropView.rotation !== record?.rotation || cropView.image !== record?.image) {
+      const bounds = record && getOrientedDimensions(record);
+      cropView = {
+        id: record?.id, image: record?.image, rotation: record?.rotation,
+        zoom: 1, centerX: (bounds?.width || 0) / 2, centerY: (bounds?.height || 0) / 2,
+        panEnabled: false, pan: null,
+      };
+    }
     setElementHidden(el.editPreviewControls, !active);
+    setElementHidden(el.cropViewControls, !showCrop);
     setElementHidden(el.editViewport, !active || !hasImage || result);
     setElementHidden(el.editResultCanvas, !active || !hasImage || !result);
     setElementHidden(el.cropOverlay, result);
@@ -3913,13 +3950,18 @@
       button.setAttribute("aria-pressed", String(selected));
       button.classList.toggle("is-active", selected);
     }
-    if (el.previewHint) el.previewHint.textContent = active
-      ? result ? "仕上がりを画面に合わせて表示" : "元画像上で切り抜き範囲を指定"
-      : "表示のみ縮小・元解像度で保存";
+    if (showCrop) {
+      syncCropViewControls(getCropViewLayout(record));
+    } else {
+      cropView.panEnabled = false;
+      cropView.pan = null;
+      if (el.previewHint) el.previewHint.textContent = active && result
+        ? "仕上がりを画面に合わせて表示" : "表示のみ縮小・元解像度で保存";
+    }
   }
 
   function setEditPreviewMode(mode) {
-    if (state.exporting || state.cropGesture) return;
+    if (state.exporting || state.cropGesture || cropView.pan) return;
     state.editPreviewMode = mode === "crop" ? "crop" : "result";
     syncEditPreviewControls();
     renderEditPreview();
@@ -3960,42 +4002,142 @@
       }
       return;
     }
+    renderCropView(record);
+  }
+
+  function getCropViewLayout(record, zoom = cropView.zoom) {
     const oriented = getOrientedDimensions(record);
     const viewportWidth = Math.max(1, el.editViewport.clientWidth || 900);
     const viewportHeight = Math.max(1, el.editViewport.clientHeight || 640);
-    const scale = Math.min(viewportWidth / oriented.width, viewportHeight / oriented.height, 1);
-    const cssWidth = Math.max(1, Math.round(oriented.width * scale));
-    const cssHeight = Math.max(1, Math.round(oriented.height * scale));
+    const fit = Math.min(viewportWidth / oriented.width, viewportHeight / oriented.height, 1);
+    const imageWidth = Math.max(1, Math.round(oriented.width * fit * zoom));
+    const imageHeight = Math.max(1, Math.round(oriented.height * fit * zoom));
+    const cssWidth = Math.min(viewportWidth, imageWidth);
+    const cssHeight = Math.min(viewportHeight, imageHeight);
+    const scaleX = oriented.width / imageWidth;
+    const scaleY = oriented.height / imageHeight;
+    const width = cssWidth / imageWidth * oriented.width;
+    const height = cssHeight / imageHeight * oriented.height;
+    const region = {
+      x: clamp(cropView.centerX - width / 2, 0, oriented.width - width),
+      y: clamp(cropView.centerY - height / 2, 0, oriented.height - height),
+      width, height,
+    };
+    return { region, scaleX, scaleY, cssWidth, cssHeight, canPan: imageWidth > cssWidth || imageHeight > cssHeight };
+  }
+
+  function syncCropViewControls(layout) {
+    const busy = state.exporting || Boolean(state.cropGesture);
+    if (!layout.canPan) cropView.panEnabled = false;
+    el.cropZoomValue.textContent = `${Math.round(cropView.zoom * 100)}%`;
+    el.cropZoomOutBtn.disabled = busy || cropView.zoom <= MIN_CROP_ZOOM;
+    el.cropZoomInBtn.disabled = busy || cropView.zoom >= MAX_CROP_ZOOM;
+    el.cropZoomFitBtn.disabled = busy || cropView.zoom === 1;
+    el.cropPanBtn.disabled = busy || !layout.canPan;
+    el.cropPanBtn.setAttribute("aria-pressed", String(Boolean(cropView.panEnabled)));
+    el.cropPanBtn.classList.toggle("is-active", Boolean(cropView.panEnabled));
+    el.editViewport.classList.toggle("is-panning", Boolean(cropView.panEnabled));
+    el.cropVisibleBtn.disabled = busy;
+    el.previewHint.textContent = cropView.panEnabled ? "ドラッグ・矢印キーで表示を移動" : "ホイールで拡大・縮小";
+  }
+
+  function activeCropRecord() {
+    return state.mode === "edit" && state.editPreviewMode === "crop" && !state.exporting && !state.cropGesture
+      ? getSelected() : null;
+  }
+
+  function zoomCropView(zoom, offsetX = 0, offsetY = 0) {
+    const record = activeCropRecord();
+    if (!record || cropView.pan) return;
+    const nextZoom = clamp(zoom, MIN_CROP_ZOOM, MAX_CROP_ZOOM);
+    if (nextZoom === cropView.zoom) return;
+    const old = getCropViewLayout(record);
+    const next = getCropViewLayout(record, nextZoom);
+    cropView.zoom = nextZoom;
+    // Keep the source pixel under the pointer in place until an image edge is reached.
+    cropView.centerX = old.region.x + old.region.width / 2 + offsetX * (old.scaleX - next.scaleX);
+    cropView.centerY = old.region.y + old.region.height / 2 + offsetY * (old.scaleY - next.scaleY);
+    renderCropView(record);
+  }
+
+  function zoomCropWithWheel(event) {
+    if (!activeCropRecord() || cropView.pan || !event.deltaY) return;
+    event.preventDefault();
+    const rect = el.editViewport.getBoundingClientRect();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+    const factor = Math.exp(-clamp(event.deltaY * unit, -240, 240) / 500);
+    zoomCropView(cropView.zoom * factor, event.clientX - rect.left - rect.width / 2, event.clientY - rect.top - rect.height / 2);
+  }
+
+  function beginCropPan(event) {
+    const record = activeCropRecord();
+    if (!record || cropView.pan || state.transparencyPickingId || event.button !== 0 || !cropView.panEnabled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const { region, scaleX, scaleY } = getCropViewLayout(record);
+    cropView.pan = {
+      pointerId: event.pointerId, x: event.clientX, y: event.clientY, scaleX, scaleY,
+      centerX: region.x + region.width / 2, centerY: region.y + region.height / 2,
+    };
+    el.editViewport.setPointerCapture(event.pointerId);
+  }
+
+  function moveCropPan(event) {
+    const pan = cropView.pan;
+    const record = activeCropRecord();
+    if (!record || !pan || pan.pointerId !== event.pointerId) return;
+    cropView.centerX = pan.centerX - (event.clientX - pan.x) * pan.scaleX;
+    cropView.centerY = pan.centerY - (event.clientY - pan.y) * pan.scaleY;
+    renderCropView(record);
+  }
+
+  function endCropPan(event) {
+    if (!cropView.pan || cropView.pan.pointerId !== event.pointerId) return;
+    cropView.pan = null;
+    if (el.editViewport.hasPointerCapture(event.pointerId)) el.editViewport.releasePointerCapture(event.pointerId);
+  }
+
+  function cropToVisibleRegion() {
+    const record = activeCropRecord();
+    if (!record || cropView.pan) return;
+    const { region } = getCropViewLayout(record);
+    const bounds = getOrientedDimensions(record);
+    const ratio = ratioNumber(record.cropRatio);
+    record.crop = ratio ? fitCropToRatio(region, bounds, ratio) : clampCrop(region, bounds);
+    cropView.panEnabled = false;
+    reconcileResize(record);
+    syncEditControls();
+    renderEditPreview();
+  }
+
+  function renderCropView(record) {
+    const layout = getCropViewLayout(record);
+    const { region, cssWidth, cssHeight } = layout;
+    syncCropViewControls(layout);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const canvas = el.editCanvas;
-    canvas.width = Math.max(1, Math.round(cssWidth * dpr));
-    canvas.height = Math.max(1, Math.round(cssHeight * dpr));
+    const width = Math.max(1, Math.round(cssWidth * dpr));
+    const height = Math.max(1, Math.round(cssHeight * dpr));
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
     canvas.style.width = `${cssWidth}px`;
     canvas.style.height = `${cssHeight}px`;
     const context = canvas.getContext("2d", { alpha: true });
-    context.setTransform((cssWidth * dpr) / oriented.width, 0, 0, (cssHeight * dpr) / oriented.height, 0, 0);
-    context.clearRect(0, 0, oriented.width, oriented.height);
-    drawRecordInto(context, {
-      ...record, cropRatio: "free", crop: { x: 0, y: 0, width: oriented.width, height: oriented.height },
-    }, 0, 0, oriented.width, oriented.height);
+    context.clearRect(0, 0, width, height);
+    drawRecordInto(context, { ...record, cropRatio: "free", crop: region }, 0, 0, width, height);
 
     const crop = record.crop;
-    const renderedWidth = Math.max(1, canvas.clientWidth || cssWidth);
-    const renderedHeight = Math.max(1, canvas.clientHeight || cssHeight);
-    const canvasRect = {
-      left: canvas.offsetLeft,
-      top: canvas.offsetTop,
-      width: renderedWidth,
-      height: renderedHeight,
-    };
-    el.cropOverlay.style.left = `${canvasRect.left + (crop.x / oriented.width) * renderedWidth}px`;
-    el.cropOverlay.style.top = `${canvasRect.top + (crop.y / oriented.height) * renderedHeight}px`;
-    el.cropOverlay.style.width = `${(crop.width / oriented.width) * renderedWidth}px`;
-    el.cropOverlay.style.height = `${(crop.height / oriented.height) * renderedHeight}px`;
-    el.cropOverlay.dataset.scaleX = String(oriented.width / renderedWidth);
-    el.cropOverlay.dataset.scaleY = String(oriented.height / renderedHeight);
+    const bitmapRect = canvas.getBoundingClientRect();
+    const viewportRect = el.editViewport.getBoundingClientRect();
+    const scaleX = region.width / (bitmapRect.width || cssWidth);
+    const scaleY = region.height / (bitmapRect.height || cssHeight);
+    el.cropOverlay.style.left = `${bitmapRect.left - viewportRect.left + (crop.x - region.x) / scaleX}px`;
+    el.cropOverlay.style.top = `${bitmapRect.top - viewportRect.top + (crop.y - region.y) / scaleY}px`;
+    el.cropOverlay.style.width = `${crop.width / scaleX}px`;
+    el.cropOverlay.style.height = `${crop.height / scaleY}px`;
+    el.cropOverlay.dataset.scaleX = String(scaleX);
+    el.cropOverlay.dataset.scaleY = String(scaleY);
     el.cropOverlay.setAttribute("aria-label", `切り抜き範囲 X ${Math.round(crop.x)}、Y ${Math.round(crop.y)}、幅 ${Math.round(crop.width)}、高さ ${Math.round(crop.height)}`);
-    updatePreviewDimensions(getProcessedDimensions(record).width, getProcessedDimensions(record).height);
   }
 
   function syncEditControls() {
@@ -6438,8 +6580,8 @@
   }
 
   function beginCropGesture(event) {
-    const record = getSelected();
-    if (!record || event.button !== 0) return;
+    const record = activeCropRecord();
+    if (!record || cropView.panEnabled || event.button !== 0) return;
     event.preventDefault();
     const handle = event.target.closest("[data-handle]")?.dataset.handle || "move";
     state.cropGesture = {
@@ -6558,12 +6700,19 @@
   }
 
   function moveCropWithKeyboard(event) {
-    const record = getSelected();
+    const record = activeCropRecord();
     if (!record || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
     const step = event.shiftKey ? 10 : 1;
     const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
     const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+    if (cropView.panEnabled) {
+      const { region, scaleX, scaleY } = getCropViewLayout(record);
+      cropView.centerX = region.x + region.width / 2 + dx * 16 * scaleX;
+      cropView.centerY = region.y + region.height / 2 + dy * 16 * scaleY;
+      renderCropView(record);
+      return;
+    }
     record.crop = moveCrop(normalizedCrop(record), dx, dy, getOrientedDimensions(record));
     syncEditControls();
     renderEditPreview();

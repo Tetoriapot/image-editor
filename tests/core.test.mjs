@@ -171,6 +171,7 @@ function loadActionApi(overrides = {}) {
     "syncEditControls",
     "renderEditPreview",
     "setEditPreviewMode",
+    "getCropViewLayout",
     "renderMobilePreview",
     "getEditResultCanvas",
     "resetRecord",
@@ -6647,8 +6648,10 @@ function createEditPreviewHarness() {
   const cropContext = createSmoothingContext(elements.editCanvas);
   elements.editViewport.clientWidth = 300;
   elements.editViewport.clientHeight = 200;
-  elements.editCanvas.offsetLeft = 7;
-  elements.editCanvas.offsetTop = 9;
+  elements.editCanvas.getBoundingClientRect = () => ({
+    left: 7, top: 9,
+    width: parseFloat(elements.editCanvas.style.width), height: parseFloat(elements.editCanvas.style.height),
+  });
   return { ...harness, resultContext, cropContext };
 }
 
@@ -6698,6 +6701,66 @@ test("crop preview keeps source coordinates and switching views does not change 
   assert.equal(elements.editViewport.hidden, true);
   assert.deepEqual(plain(api.snapshotImageWorkspace()), before);
   assert.equal(api.state.imageHistory.past.length, 0);
+});
+
+test("crop wheel zoom anchors the pointer, bounds the bitmap, and preserves the document", () => {
+  const { api, elements, context } = createEditPreviewHarness();
+  const item = stateRecord("wheel", 1200, 800, { image: {} });
+  api.state.images = [item]; api.state.selectedId = item.id; api.state.mode = "edit";
+  context.window.devicePixelRatio = 2;
+  api.setEditPreviewMode("crop");
+  forgetImageHistory(api);
+  const before = plain(api.snapshotImageWorkspace());
+  elements.editViewport.getBoundingClientRect = () => ({ left: 10, top: 20, width: 300, height: 200 });
+  let prevented = false;
+  const wheel = { type: "wheel", clientX: 110, clientY: 100, deltaY: -3, deltaMode: 1,
+    preventDefault() { prevented = true; } };
+  elements.editViewport.dispatchEvent(wheel);
+  const { region, scaleX, scaleY } = api.getCropViewLayout(item);
+  assert.equal(prevented, true);
+  assert.ok(region.width < 1200);
+  assert.ok(Math.abs(region.x + 100 * scaleX - 400) < 1e-8);
+  assert.ok(Math.abs(region.y + 80 * scaleY - 320) < 1e-8);
+  for (let i = 0; i < 15; i++) elements.cropZoomInBtn.dispatchEvent({ type: "click" });
+  assert.equal(elements.cropZoomValue.textContent, "800%");
+  assert.equal(elements.cropZoomInBtn.disabled, true);
+  assert.deepEqual([elements.editCanvas.width, elements.editCanvas.height], [600, 400]);
+  for (let i = 0; i < 20; i++) elements.cropZoomOutBtn.dispatchEvent({ type: "click" });
+  assert.equal(elements.cropZoomValue.textContent, "25%");
+  assert.equal(elements.cropZoomOutBtn.disabled, true);
+  elements.cropZoomFitBtn.dispatchEvent({ type: "click" });
+  assert.deepEqual(plain(api.getCropViewLayout(item).region), { x: 0, y: 0, width: 1200, height: 800 });
+  assert.deepEqual(plain(api.snapshotImageWorkspace()), before);
+  assert.equal(api.state.imageHistory.past.length, 0);
+  api.setEditPreviewMode("result");
+  prevented = false;
+  elements.editViewport.dispatchEvent(wheel);
+  assert.equal(prevented, false);
+});
+
+test("panning to an image edge and cropping the visible region respects the ratio and makes one undo step", () => {
+  const { api, elements } = createEditPreviewHarness();
+  const item = stateRecord("pan", 600, 400, { image: {}, finishLayers: [], cropRatio: "1:1", crop: { x: 100, y: 0, width: 400, height: 400 } });
+  api.state.images = [item]; api.state.selectedId = item.id; api.state.mode = "edit";
+  api.setEditPreviewMode("crop");
+  forgetImageHistory(api);
+  elements.cropZoomInBtn.dispatchEvent({ type: "click" });
+  elements.cropPanBtn.dispatchEvent({ type: "click" });
+  const pointer = { button: 0, pointerId: 1, clientX: 100, clientY: 50, preventDefault() {}, stopPropagation() {} };
+  elements.editViewport.dispatchEvent({ ...pointer, type: "pointerdown" });
+  elements.editViewport.dispatchEvent({ ...pointer, type: "pointermove", clientX: -900, clientY: -950 });
+  elements.editViewport.dispatchEvent({ ...pointer, type: "pointerup" });
+  assert.deepEqual(plain(api.getCropViewLayout(item).region), { x: 120, y: 80, width: 480, height: 320 });
+  assert.equal(api.state.imageHistory.past.length, 0);
+  elements.cropVisibleBtn.dispatchEvent({ type: "click" });
+  const expected = { x: 200, y: 80, width: 320, height: 320 };
+  assert.deepEqual(plain(item.crop), expected);
+  assert.equal(elements.cropPanBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(api.state.imageHistory.past.length, 1);
+  assert.equal(api.travelImageHistory("undo"), true);
+  assert.deepEqual(plain(api.state.images[0].crop), { x: 100, y: 0, width: 400, height: 400 });
+  api.travelImageHistory("redo");
+  assert.deepEqual(plain(api.state.images[0].crop), expected);
 });
 
 test("dimension inputs and sampling changes switch to the result and schedule live preview updates", () => {

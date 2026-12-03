@@ -894,6 +894,29 @@ a:focus-visible {
   background: var(--primary-soft);
 }
 
+.crop-view-controls {
+  align-items: center;
+}
+
+.crop-zoom-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.crop-zoom-buttons .chip-button {
+  min-width: 40px;
+  padding-inline: 8px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+#cropZoomValue {
+  min-width: 5ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 .edit-preview-error {
   max-width: 100%;
   padding: 24px;
@@ -1007,17 +1030,28 @@ a:focus-visible {
 }
 
 .edit-viewport {
-  position: relative;
+  position: absolute;
+  inset: 18px;
   display: grid;
   place-items: center;
-  width: calc(100% - 36px);
-  height: calc(100% - 36px);
-  max-width: calc(100% - 36px);
-  max-height: calc(100% - 36px);
+  justify-self: stretch;
+  align-self: stretch;
+  overflow: clip;
+  overflow-clip-margin: 8px;
   line-height: 0;
   touch-action: none;
   user-select: none;
   box-shadow: 0 8px 32px rgb(15 23 42 / 18%);
+}
+
+.edit-viewport.is-panning,
+.edit-viewport.is-panning * {
+  cursor: grab;
+}
+
+.edit-viewport.is-panning:active,
+.edit-viewport.is-panning:active * {
+  cursor: grabbing;
 }
 
 .edit-viewport canvas {
